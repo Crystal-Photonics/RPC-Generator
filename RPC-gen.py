@@ -10,9 +10,9 @@ datatypes = {}
 datatypeDeclarations = []
 defines = {}
 currentFile = ""
-prefix = "RPC_"  # change prefix inside the header with #pragma RPC prefix EXAMPLE_
-# change projectname in the server header with #pragma RPC project My
-# Project Name
+prefix = "RPC_" # change prefix inside the header with #pragma RPC prefix EXAMPLE_
+postfix = "" # change prefix inside the header with #pragma RPC prefix EXAMPLE_
+# change projectname in the server header with #pragma RPC project My Project Name
 projectname = "RPC"
 # change command_id_start in the server header with #pragma RPC
 # command_id_start 42
@@ -43,6 +43,9 @@ def evaluatePragmas(pragmas):
             elif command == "prefix":
                 global prefix
                 prefix = target
+            elif command == "postfix":
+                global postfix
+                postfix = target
             elif command == "ID":
                 assert len(p.split(" ")) == 4, "Custom command pragma must have the form '#pragma RPC ID [functionname] [number]' \
 where [functionname] is the name of a function in the header and [number] an even unique number greater than 1"
@@ -76,10 +79,10 @@ where [functionname] is the name of a function in the header and [number] an eve
                 assert False, "Unknown preprocessor command #pragma RPC {} in {}".format(
                     command, currentFile)
 
-
 def calculateHash(filenames):
     from hashlib import md5
     hash = md5()
+
     for fn in filenames:
         with open(fn, "r") as f:
             hash.update(f.read().encode("UTF-8"))
@@ -90,7 +93,6 @@ def calculateHash(filenames):
         result += d[0:2]
         d = d[2:]
     return result, rh
-
 
 def getFilePaths():
     try:
@@ -114,13 +116,12 @@ def getFilePaths():
     # check if input is valid
     from os.path import isfile, abspath, split
     from os import chdir, makedirs
-    assert isfile(args.ClientConfig), "Error: Config file " + \
-        args.ClientConfig + " does not exist."
-    assert isfile(args.ServerConfig), "Error: Config file " + \
-        args.ServerConfig + " does not exist."
+    assert isfile(args.ClientConfig), "Error: Config file " + args.ClientConfig + " does not exist."
+    assert isfile(args.ServerConfig), "Error: Config file " + args.ServerConfig + " does not exist."
     from configparser import ConfigParser
 
     clientconfigpath = abspath(args.ClientConfig)
+    print(clientconfigpath)
     serverconfigpath = abspath(args.ServerConfig)
 
     retval = {}
@@ -132,7 +133,7 @@ def getFilePaths():
     chdir(split(clientconfigpath)[0])
     retval["CLIENT_CONFIG_PATH"] = split(clientconfigpath)[0]
     if "USE_SINGLE_TASK_ARCH" in clientconfig["configuration"]:
-       # print("USE_SINGLE_TASK_ARCH")
+        # print("USE_SINGLE_TASK_ARCH")
         #print(clientconfig["configuration"]['USE_SINGLE_TASK_ARCH']);
         if (clientconfig["configuration"]['USE_SINGLE_TASK_ARCH'].lower() == "true"):
             print("using single thread in client")
@@ -155,11 +156,14 @@ def getFilePaths():
             clientconfigpath + "\": No " + d + " specified. Abort."
         makedirs(clientconfig["configuration"][d], exist_ok=True)
         retval["CLIENT_" + d] = abspath(clientconfig["configuration"][d])
-    if "CLIENT_FUNCTION_PREFIX" in clientconfig["configuration"]:
-        retval["CLIENT_FUNCTION_PREFIX"] = clientconfig["configuration"]["CLIENT_FUNCTION_PREFIX"]
-    else:
-        retval["CLIENT_FUNCTION_PREFIX"] = ""
-		
+    optional_client_properties = ["INCLUDE_INTO_TYPES", "SPCINCDIR", "CLIENT_FUNCTION_PREFIX", "CLIENT_TYPE_PREFIX", "CLIENT_FUNCTION_POSTFIX", "CLIENT_TYPE_POSTFIX", "SPCPREFIX", "SPCPOSTFIX"]
+    for op in optional_client_properties:
+        if not op in clientconfig["configuration"]:
+            clientconfig["configuration"][op] = ""
+        retval[op] = clientconfig["configuration"][op]
+
+    retval["EXTRA_INCLUDE_INTO_CLIENT_TYPES_H"] = retval["INCLUDE_INTO_TYPES"]
+
     XMLDIR_suffix = ""
     XMLDIR_suffix_num = 0;
     
@@ -184,23 +188,30 @@ def getFilePaths():
     serverconfig = ConfigParser()
     serverconfig.read(serverconfigpath)
     chdir(split(serverconfigpath)[0])
+
     retval["SERVER_CONFIG_PATH"] = split(serverconfigpath)[0]
     retval["ServerHeaderName"] = split(
         abspath(serverconfig["configuration"]["SOURCEHEADER"]))[1][:-2]
-    assert "SOURCEHEADER" in serverconfig[
-        "configuration"], "Error in \"" + serverconfigpath + "\": No SOURCEHEADER specified. Abort."
+    assert "SOURCEHEADER" in serverconfig["configuration"], "Error in \"" + serverconfigpath + "\": No SOURCEHEADER specified. Abort."
     assert isfile(serverconfig["configuration"]["SOURCEHEADER"]), "Error in \"" + serverconfigpath + \
         "\": Required file \"" + \
         serverconfig["configuration"]["SOURCEHEADER"] + "\" not found. Abort."
-    retval["ServerHeader"] = abspath(
-        serverconfig["configuration"]["SOURCEHEADER"])
+    retval["ServerHeader"] = abspath(serverconfig["configuration"]["SOURCEHEADER"])
     global currentFile
     currentFile = retval["ServerHeader"]
 
-    if "INCLUDE_INTO_TYPES" in clientconfig["configuration"]:
-        retval["EXTRA_INCLUDE_INTO_CLIENT_TYPES_H"] = clientconfig["configuration"]["INCLUDE_INTO_TYPES"]
-    else:
-        retval["EXTRA_INCLUDE_INTO_CLIENT_TYPES_H"] = ""
+    global hashstring
+    global rawhash
+    from sys import argv
+    hashstring, rawhash = calculateHash(
+        (__file__,
+         clientconfigpath,
+         serverconfigpath,
+         retval["ServerHeader"]))
+
+    for v in optional_client_properties:
+        if v in retval:
+            retval[v] = retval[v].replace("#", rawhash)
 
     if "DOCDIR" in serverconfig["configuration"]:
         makedirs(serverconfig["configuration"]['DOCDIR'], exist_ok=True)
@@ -236,24 +247,14 @@ def getFilePaths():
         retval["SERVER_XMLDIR"].append(path)
         XMLDIR_suffix_num = XMLDIR_suffix_num+1
         XMLDIR_suffix = str(XMLDIR_suffix_num)
-		
-    #print(retval["SERVER_XMLDIR"])		
 	
-    global hashstring
-    global rawhash
-    from sys import argv
-    hashstring, rawhash = calculateHash(
-        (argv[0],
-         clientconfigpath,
-         serverconfigpath,
-         retval["ServerHeader"]))
-
+    #print(retval["SERVER_XMLDIR"])		
+        
     ast = CppHeaderParser.CppHeader(
         abspath(serverconfig["configuration"]["SOURCEHEADER"]))
     evaluatePragmas(ast.pragmas)
     getFilePaths.retval = retval
     return getFilePaths.retval
-
 
 def getDatatype(signature, file="???", line="???"):
     # print(10*"+")
@@ -280,10 +281,8 @@ def getDatatype(signature, file="???", line="???"):
         line=line,
     )
 
-
 def getTypeDeclarations():
     return "\n".join(dd for dd in datatypeDeclarations)
-
 
 def isVoidDatatype(datatype):
     try:
@@ -292,7 +291,6 @@ def isVoidDatatype(datatype):
         return False
 
 # Metatype describing what all datatypes must be capable of
-
 
 class Datatype:
     #__init__ #depending on type
@@ -337,7 +335,6 @@ class Datatype:
         # returns the number of bytes required to send this datatype over the network
         # pointers return 0.
         raise NotImplemented
-
 
 class IntegralDatatype(Datatype):
 
@@ -440,7 +437,6 @@ class IntegralDatatype(Datatype):
         assert isinstance(self.size_bytes, int)
         return self.size_bytes
 
-
 class EnumDatatype(Datatype):
 
     def __init__(self, signature, size_bytes,
@@ -467,11 +463,11 @@ class EnumDatatype(Datatype):
                 name=v["name"],
                 value=v["value"]) for v in self.values)
         if self.typedef:
-            declaration = "typedef enum{{\n\t{declaration}\n}} {name};\n".format(
-                declaration=declaration, name=self.name)
+            declaration = "typedef enum {{\n\t{declaration}\n}} {signature};\n".format(
+                declaration=declaration, signature=self.signature)
         else:  # no typedef
-            declaration = "enum {name}{{\n\t{declaration}\n}};\n".format(
-                declaration=declaration, name=self.name)
+            declaration = "enum {signature}{{\n\t{declaration}\n}};\n".format(
+                declaration=declaration, signature=self.signature)
         return declaration
 
     def declaration(self, identifier):
@@ -527,7 +523,6 @@ class EnumDatatype(Datatype):
         assert isinstance(self.size_bytes, int)
         return self.size_bytes
 
-
 class ArrayDatatype(Datatype):
     # need to be mindful of padding, otherwise it is a fixed size loop
 
@@ -566,8 +561,8 @@ class ArrayDatatype(Datatype):
         return """
 {indention}/* writing array {name} with {numberOfElements} elements */
 {indention}{{
-{indention}	int {prefix}COUNTER_VAR{indentID};
-{indention}	for ({prefix}COUNTER_VAR{indentID} = 0; {prefix}COUNTER_VAR{indentID} < {numberOfElements}; {prefix}COUNTER_VAR{indentID}++){{
+{indention}	int {prefix}COUNTER_VAR{postfix}{indentID};
+{indention}	for ({prefix}COUNTER_VAR{postfix}{indentID} = 0; {prefix}COUNTER_VAR{postfix}{indentID} < {numberOfElements}; {prefix}COUNTER_VAR{postfix}{indentID}++){{
 {serialization}
 {indention}	}}
 {indention}}}""".format(
@@ -584,6 +579,7 @@ class ArrayDatatype(Datatype):
                 2),
             indentID=indention,
             prefix=prefix,
+            postfix=postfix,
         )
 
     def unstringify(self, destination, identifier, indention):
@@ -594,8 +590,8 @@ class ArrayDatatype(Datatype):
         return """
 {indention}/* reading array {identifier} with {noe} elements */
 {indention}{{
-{indention}	int {prefix}COUNTER_VAR{ID};
-{indention}	for ({prefix}COUNTER_VAR{ID} = 0; {prefix}COUNTER_VAR{ID} < {noe}; {prefix}COUNTER_VAR{ID}++){{
+{indention}	int {prefix}COUNTER_VAR{postfix}{ID};
+{indention}	for ({prefix}COUNTER_VAR{postfix}{ID} = 0; {prefix}COUNTER_VAR{postfix}{ID} < {noe}; {prefix}COUNTER_VAR{postfix}{ID}++){{
 {payload}
 {indention}	}}
 {indention}}}""".format(
@@ -612,11 +608,11 @@ class ArrayDatatype(Datatype):
                 2),
             ID=indention,
             prefix=prefix,
+            postfix=postfix,
         )
 
     def getSize(self):
         return int(self.numberOfElements) * self.datatype.getSize()
-
 
 class PointerDatatype(Datatype):
     # need to be mindful of parring, otherwise it is a variable sized loop
@@ -684,7 +680,6 @@ class PointerDatatype(Datatype):
 
     def getSize(self):
         return 0.
-
 
 class StructDatatype(Datatype):
     # just call the functions of all the members in order
@@ -767,12 +762,11 @@ class StructDatatype(Datatype):
         memberDeclarations = ";\n\t".join(
             m["datatype"].declaration(
                 m["name"]) for m in self.memberList)
-        form = "typedef struct{{\n\t{members};\n}}{sig};\n" if isTypedefed else "{sig}{{\n\t{members};\n}};\n"
+        form = "typedef struct {{\n\t{members};\n}} {sig};\n" if isTypedefed else "{sig}{{\n\t{members};\n}};\n"
         return form.format(
             sig=self.signature,
             members=memberDeclarations,
         )
-
 
 class Function:
     # stringify turns a function call into a string and sends it to the other side
@@ -780,7 +774,7 @@ class Function:
     # assumes the send function has the signature (void *, size_t);
     # requests have even numbers, answers have odd numbers
 
-    def __init__(self, ID, returntype, name, parameterlist, client_function_prefix):
+    def __init__(self, ID, returntype, name, parameterlist, client_function_prefix, client_function_postfix):
         #print("ID:", ID)
         #print("returntype:", returntype)
         #print("name:", name)
@@ -797,6 +791,7 @@ class Function:
         #print(10*'+' + '\n' + "".join(str(p) for p in parameterlist) + '\n' + 10*'-' + '\n')
         self.ID = ID
         self.client_function_prefix = client_function_prefix
+        self.client_function_postfix = client_function_postfix
 
     def getXml(self, entry):
         if self.name in functionIgnoreList:
@@ -863,7 +858,7 @@ class Function:
             parameterlist=", ".join(p["parametername"] for p in parameterlist),
         )
 
-    def getDefinition(self,client_function_prefix):
+    def getDefinition(self, client_function_prefix, client_function_postfix):
         
       #          if (multiThreadArchicture):
      #       result = """
@@ -873,35 +868,35 @@ class Function:
         if self.name in functionNoAnswerList:
             if (multiThreadArchicture):
                 result = """
-RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
+RPC_RESULT {client_function_prefix_}{functionname}{client_function_postfix_}({parameterdeclaration}){{
 	RPC_RESULT result;
-	assert({prefix}initialized);
-	{prefix}mutex_lock(RPC_mutex_caller);
-	{prefix}mutex_lock(RPC_mutex_in_caller);
+	assert({prefix}initialized{postfix});
+	{prefix}mutex_lock{postfix}(RPC_mutex_caller);
+	{prefix}mutex_lock{postfix}(RPC_mutex_in_caller);
 
 	/***Serializing***/
-	{prefix}message_start({messagesize});
-	{prefix}message_push_byte({requestID}); /* save ID */
+	{prefix}message_start{postfix}({messagesize});
+	{prefix}message_push_byte{postfix}({requestID}); /* save ID */
 {inputParameterSerializationCode}
-	result = {prefix}message_commit();
+	result = {prefix}message_commit{postfix}();
 
 	/* This function has been set to receive no answer */
 
-	{prefix}mutex_unlock(RPC_mutex_in_caller);
-	{prefix}mutex_unlock(RPC_mutex_caller);
+	{prefix}mutex_unlock{postfix}(RPC_mutex_in_caller);
+	{prefix}mutex_unlock{postfix}(RPC_mutex_caller);
 	return result;
 }}
 """
             else:
                 result = """
-RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
+RPC_RESULT {client_function_prefix_}{functionname}{client_function_postfix_}({parameterdeclaration}){{
 	RPC_RESULT result;
 
 	/***Serializing***/
-	{prefix}message_start({messagesize});
-	{prefix}message_push_byte({requestID}); /* save ID */
+	{prefix}message_start{postfix}({messagesize});
+	{prefix}message_push_byte{postfix}({requestID}); /* save ID */
 {inputParameterSerializationCode}
-	result = {prefix}message_commit();
+	result = {prefix}message_commit{postfix}();
 
 	/* This function has been set to receive no answer */
 
@@ -917,7 +912,9 @@ RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
                 functionname=self.name,
                 parameterdeclaration=self.getParameterDeclaration(),
                 prefix=prefix,
+                postfix=postfix,
                 client_function_prefix_=self.client_function_prefix,
+                client_function_postfix_=self.client_function_postfix,
                 messagesize=sum(p["parameter"].getSize() for p in self.parameterlist if p[
                                 "parameter"].isInput()) + 1,
             )
@@ -926,44 +923,44 @@ RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
         result = "";
         if (multiThreadArchicture):
             result = """
-RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
-	assert({prefix}initialized);
-	{prefix}mutex_lock(RPC_mutex_caller);
+RPC_RESULT {client_function_prefix_}{functionname}{client_function_postfix_}({parameterdeclaration}){{
+	assert({prefix}initialized{postfix});
+	{prefix}mutex_lock{postfix}(RPC_mutex_caller);
 
 	for (;;){{
-		{prefix}mutex_lock(RPC_mutex_in_caller);
+		{prefix}mutex_lock{postfix}(RPC_mutex_in_caller);
 
 		/***Serializing***/
-		{prefix}message_start({messagesize});
-		{prefix}message_push_byte({requestID}); /* save ID */
+		{prefix}message_start{postfix}({messagesize});
+		{prefix}message_push_byte{postfix}({requestID}); /* save ID */
 {inputParameterSerializationCode}
-		if ({prefix}message_commit() == RPC_SUCCESS){{ /* successfully sent request */
-			if ({prefix}mutex_lock_timeout(RPC_mutex_answer)){{ /* Wait for answer to arrive */
-				if (*{prefix}buffer++ != {answerID}){{ /* We got an incorrect answer */
-					{prefix}mutex_unlock(RPC_mutex_in_caller);
-					{prefix}mutex_lock(RPC_mutex_parsing_complete);
-					{prefix}mutex_unlock(RPC_mutex_parsing_complete);
-					{prefix}mutex_unlock(RPC_mutex_answer);
+                if ({prefix}message_commit{postfix}() == RPC_SUCCESS){{ /* successfully sent request */
+			if ({prefix}mutex_lock_timeout{postfix}(RPC_mutex_answer)){{ /* Wait for answer to arrive */
+				if (*{prefix}buffer{postfix}++ != {answerID}){{ /* We got an incorrect answer */
+					{prefix}mutex_unlock{postfix}(RPC_mutex_in_caller);
+					{prefix}mutex_lock{postfix}(RPC_mutex_parsing_complete);
+					{prefix}mutex_unlock{postfix}(RPC_mutex_parsing_complete);
+					{prefix}mutex_unlock{postfix}(RPC_mutex_answer);
 					continue; /* Try if next answer is correct */
 				}}
 				/***Deserializing***/
 {outputParameterDeserialization}
-				{prefix}mutex_unlock(RPC_mutex_in_caller);
-				{prefix}mutex_lock(RPC_mutex_parsing_complete);
-				{prefix}mutex_unlock(RPC_mutex_parsing_complete);
-				{prefix}mutex_unlock(RPC_mutex_answer);
-				{prefix}mutex_unlock(RPC_mutex_caller);
+				{prefix}mutex_unlock{postfix}(RPC_mutex_in_caller);
+				{prefix}mutex_lock{postfix}(RPC_mutex_parsing_complete);
+				{prefix}mutex_unlock{postfix}(RPC_mutex_parsing_complete);
+				{prefix}mutex_unlock{postfix}(RPC_mutex_answer);
+				{prefix}mutex_unlock{postfix}(RPC_mutex_caller);
 				return RPC_SUCCESS;
 			}}
 			else {{ /* We failed to get an answer due to timeout */
-				{prefix}mutex_unlock(RPC_mutex_in_caller);
-				{prefix}mutex_unlock(RPC_mutex_caller);
+				{prefix}mutex_unlock{postfix}(RPC_mutex_in_caller);
+				{prefix}mutex_unlock{postfix}(RPC_mutex_caller);
 				return RPC_FAILURE;
 			}}
 		}}
 		else {{ /* Sending request failed */
-			{prefix}mutex_unlock(RPC_mutex_in_caller);
-			{prefix}mutex_unlock(RPC_mutex_caller);
+			{prefix}mutex_unlock{postfix}(RPC_mutex_in_caller);
+			{prefix}mutex_unlock{postfix}(RPC_mutex_caller);
 			return RPC_FAILURE;
 		}}
 	}}
@@ -972,18 +969,18 @@ RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
 """
         else:
             result = """
-RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
-	assert({prefix}initialized);
+RPC_RESULT {client_function_prefix_}{functionname}{client_function_postfix_}({parameterdeclaration}){{
+	assert({prefix}initialized{postfix});
 
 	for (;;){{
 
 		/***Serializing***/
-		{prefix}message_start({messagesize});
-		{prefix}message_push_byte({requestID}); /* save ID */
+		{prefix}message_start{postfix}({messagesize});
+		{prefix}message_push_byte{postfix}({requestID}); /* save ID */
 {inputParameterSerializationCode}
-		if ({prefix}message_commit() == RPC_SUCCESS){{ /* successfully sent request */
-			if ({prefix}mutex_lock_timeout(RPC_mutex_answer)){{ /* Wait for answer to arrive */
-				if (*{prefix}buffer++ != {answerID}){{ /* We got an incorrect answer */
+		if ({prefix}message_commit{postfix}() == RPC_SUCCESS){{ /* successfully sent request */
+			if ({prefix}mutex_lock_timeout{postfix}(RPC_mutex_answer)){{ /* Wait for answer to arrive */
+				if (*{prefix}buffer{postfix}++ != {answerID}){{ /* We got an incorrect answer */
 					continue; /* Try if next answer is correct */
 				}}
 				/***Deserializing***/
@@ -1010,6 +1007,7 @@ RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
                     2) for p in self.parameterlist if p["parameter"].isInput()),
             functionname=self.name,
 			client_function_prefix_ = self.client_function_prefix,
+			client_function_postfix_ = self.client_function_postfix,
             parameterdeclaration=self.getParameterDeclaration(),
             outputParameterDeserialization="".join(
                 p["parameter"].unstringify(
@@ -1017,16 +1015,18 @@ RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
                     p["parametername"],
                     4) for p in self.parameterlist if p["parameter"].isOutput()),
             prefix=prefix,
+            postfix=postfix,
             messagesize=sum(p["parameter"].getSize() for p in self.parameterlist if p[
                             "parameter"].isInput()) + 1,
         )
         return result;
 
     def getDeclaration(self):
-        return "RPC_RESULT {}{}({});".format(
+        return "RPC_RESULT {}{}{}({});".format(
             # prefix,
             self.client_function_prefix,
             self.name,
+            self.client_function_postfix,
             self.getParameterDeclaration(),
         )
 
@@ -1066,14 +1066,14 @@ RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
 		/***Read input parameters***/
 {inputParameterDeserialization}
 		/***Call function***/
-			{prefix}reply_cancelled = 0;
+			{prefix}reply_cancelled{postfix} = 0;
 			{functioncall}
-			if ({prefix}reply_cancelled == 0){{
+			if ({prefix}reply_cancelled{postfix} == 0){{
 				/***send return value and output parameters***/
-				{prefix}message_start({messagesize});
-				{prefix}message_push_byte({ID_plus_1});
+				{prefix}message_start{postfix}({messagesize});
+				{prefix}message_push_byte{postfix}({ID_plus_1});
 					{outputParameterSerialization}
-				{prefix}message_commit();
+				{prefix}message_commit{postfix}();
 			}}
 		}}
 		break;""".format(
@@ -1096,6 +1096,7 @@ RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
                     4) for p in self.parameterlist if p["parameter"].isOutput()),
             ID_plus_1=self.ID * 2 + 1,
             prefix=prefix,
+            postfix=postfix,
             messagesize=sum(p["parameter"].getSize() for p in self.parameterlist if p[
                             "parameter"].isOutput()) + 1,
         )
@@ -1117,7 +1118,7 @@ RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
 			else{{
 				returnvalue.size = 3;
 				returnvalue.result = RPC_COMMAND_INCOMPLETE;
-			}}""".format(buffer=buffer, prefix=prefix)
+			}}""".format(buffer=buffer, prefix=prefix, postfix=postfix)
         else:
             retvalsetcode += "\t\t\treturnvalue.size = " + str(size) + ";"
         return """\t\tcase {ID}: /* {declaration} */
@@ -1149,7 +1150,7 @@ RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
 			else{{
 				returnvalue.size = 3;
 				returnvalue.result = RPC_COMMAND_INCOMPLETE;
-			}}""".format(buffer=buffer, prefix=prefix)
+			}}""".format(buffer=buffer, prefix=prefix, postfix=postfix)
         else:
             retvalsetcode += "\t\t\treturnvalue.size = " + str(size) + ";"
         return """
@@ -1320,20 +1321,16 @@ RPC_RESULT {client_function_prefix_}{functionname}({parameterdeclaration}){{
             replyID=self.ID * 2 + 1,
         )
 
-
 def setIntegralDataType(signature, size_bytes):
     datatypes[signature] = IntegralDatatype(signature, size_bytes)
-
 
 def setBasicDataType(signature, size_bytes):
     datatypes[signature] = BasicDatatype(signature, size_bytes)
 
-
 def setEnumDataType(signature, size_bytes, transfertype,
-                    values, name, typedef):
+                    values, name, typedef, client_type_prefix, client_type_postfix):
     datatypes[signature] = EnumDatatype(
-        signature, size_bytes, transfertype, values, name, typedef)
-
+        client_type_prefix + signature + client_type_postfix, size_bytes, transfertype, values, name, typedef)
 
 def setPredefinedDataTypes():
     typeslist = (
@@ -1355,10 +1352,9 @@ def setPredefinedDataTypes():
     for t in typeslist:
         setIntegralDataType(t[0], t[1])
 
-
-def setEnumTypes(enums):
+def setEnumTypes(enums, client_type_prefix, client_type_postfix):
     for e in enums:
-        # calculating minimum and maximim can be done better with map(max,
+        # calculating minimum and maximum can be done better with map(max,
         # zip(*e["values"])) or something like that
         minimum = maximum = 0
         for v in e["values"]:  # parse the definition of the enum values+
@@ -1371,7 +1367,7 @@ def setEnumTypes(enums):
                 except:
                     # it is something complicated, assume an int has 4 bytes
                     minimum = -2**30
-                    intValue = 2 ** 30
+                    intValue = 2**30
             minimum = min(minimum, intValue)
             maximum = max(maximum, intValue)
         valRange = maximum - minimum
@@ -1402,11 +1398,12 @@ def setEnumTypes(enums):
             cast,
             e["values"],
             e["name"],
-            e["typedef"])
+            e["typedef"],
+            client_type_prefix,
+            client_type_postfix)
         datatypeDeclarations.append(datatypes[name].getTypeDeclaration())
 
-
-def setStructTypes(structs):
+def setStructTypes(structs, client_type_prefix, client_type_postfix):
     for s in structs:
         memberList = []
         for t in structs[s]["properties"]["public"]:
@@ -1418,20 +1415,18 @@ def setStructTypes(structs):
             "public"][0]['property_of_class'] != s
         signature = s if isTypedefed else "struct " + s
         datatypes[signature] = StructDatatype(
-            signature, memberList, currentFile, structs[s]["line_number"])
+            client_type_prefix + signature + client_type_postfix, memberList, currentFile, structs[s]["line_number"])
         datatypeDeclarations.append(datatypes[signature].getTypeDeclaration())
-
 
 def getHash():
     return """/* This hash is generated from the Python script that generated this file,
    the configs passed to it and the source header file specified within the
    server config. You can use it to verify that the client and the server
    use the same protocol. */
-#define {prefix}HASH "{hashstring}"
-#define {prefix}HASH_SIZE 16
-#define {prefix}START_COMMAND_ID {start_command_id}
-#define {prefix}VERSION {version}""".format(prefix=prefix, hashstring=hashstring, start_command_id=start_command_id, version=version_number)
-
+#define {prefix}HASH{postfix} "{hashstring}"
+#define {prefix}HASH_SIZE{postfix} 16
+#define {prefix}START_COMMAND_ID{postfix} {start_command_id}
+#define {prefix}VERSION{postfix} {version}""".format(prefix=prefix, postfix=postfix, hashstring=hashstring, start_command_id=start_command_id, version=version_number)
 
 def getStructParameter(parameter):
     basetype = getDatatype(
@@ -1450,7 +1445,6 @@ def getStructParameter(parameter):
     assert parameter["type"][-1] != '*', "Pointers are not allowed in structs"
     return basetype
 
-
 def setDefines(newdefines):
     for d in newdefines:
         try:
@@ -1459,14 +1453,12 @@ def setDefines(newdefines):
         except:
             pass
 
-
 def getFunctionReturnType(function):
     assert function["returns_pointer"] == 0, "in function " + function["debug"] + " line " + \
         str(function["line_number"]) + ": " + \
         "Pointers as return types are not supported"
     return getDatatype(function["rtnType"],
                        currentFile, function["line_number"])
-
 
 def getParameterArraySizes(parameter):
     try:
@@ -1491,7 +1483,6 @@ def getParameterArraySizes(parameter):
         tokens = tokens[1:]
         parameterSizes[-1] = parameterSizes[-1][1:]
     return parameterSizes
-
 
 def getFunctionParameter(parameter):
     # return (isPointerRequiringSize, DataType)
@@ -1520,7 +1511,6 @@ def getFunctionParameter(parameter):
         return {"isPointerRequiringSize": False, "parameter": current}
     else:  # base type
         return {"isPointerRequiringSize": False, "parameter": basetype}
-
 
 def getFunctionParameterList(parameters):
     paramlist = []
@@ -1559,8 +1549,7 @@ def getFunctionParameterList(parameters):
     #print(p.stringify("buffer", "var", 1))
     return paramlist
 
-
-def getFunction(function, client_function_prefix):
+def getFunction(function, client_function_prefix, client_function_postfix):
     functionList = []
     name = function["name"]
     ID = functionPredefinedIDs.pop(name, None)
@@ -1575,7 +1564,7 @@ def getFunction(function, client_function_prefix):
         ID = getFunction.functionID
     returntype = getFunctionReturnType(function)
     parameterlist = getFunctionParameterList(function["parameters"])
-    return Function(ID, returntype, name, parameterlist, client_function_prefix)
+    return Function(ID, returntype, name, parameterlist, client_function_prefix, client_function_postfix)
     # for k in function.keys():
     #print(k, '=', function[k])
     # for k in function["parameters"][0]["method"].keys():
@@ -1592,21 +1581,24 @@ def getFunction(function, client_function_prefix):
     #returntype.stringify("buffer", "var", 1)
     #Function(ID, returntype, name, parameterlist)
 
-
 def checkDefines(defines):
     checklist = (
         (prefix + "SEND",
-         "A #define {prefix}SEND is required that takes a const void * and a size and sends data over the network. Example: #define {prefix}SEND send".format(prefix=prefix)),
+         "A #define {prefix}SEND{postfix} is required that takes a const void * and a size and sends data over the network. Example: #define {prefix}SEND{postfix} send".format(prefix=prefix, postfix=postfix)),
         (
             prefix +
             "SLEEP",
-            "A #define {prefix}SLEEP is required that makes the current thread sleep until {prefix}WAKEUP is called or a timeout occured. Returns whether {prefix}WAKEUP was called (and a timeout did not occur)".format(
-                prefix=prefix)),
+            "A #define {prefix}SLEEP{postfix} is required that makes the current thread sleep until {prefix}WAKEUP{postfix} is called or a timeout occured. Returns whether {prefix}WAKEUP{postfix} was called (and a timeout did not occur)".format(
+                prefix=prefix,
+                postfix=postfix,
+)),
         (
             prefix +
             "WAKEUP",
-            "A #define {prefix}WAKEUP is required that makes the thread sleeping due to {prefix}SLEEP wake up".format(
-                prefix=prefix)),
+            "A #define {prefix}WAKEUP{postfix} is required that makes the thread sleeping due to {prefix}SLEEP{postfix} wake up".format(
+                prefix=prefix,
+                postfix=postfix,
+)),
     )
     for c in checklist:
         success = False
@@ -1616,22 +1608,18 @@ def checkDefines(defines):
                 break
         assert success, c[1]
 
-
 def getPathAndFile(filepath):
     from os.path import split
     return split(filepath)
 
-
 def getIncludeFilePath(include):
     return include[1:-1]
 
-
-def setTypes(ast):
-    setEnumTypes(ast.enums)
-    setStructTypes(ast.structs)
-    setStructTypes(ast.classes)
+def setTypes(ast, client_type_prefix, client_type_postfix):
+    setEnumTypes(ast.enums, client_type_prefix, client_type_postfix)
+    setStructTypes(ast.structs, client_type_prefix, client_type_postfix)
+    setStructTypes(ast.classes, client_type_prefix, client_type_postfix)
     setDefines(ast.defines)
-
 
 def getNonstandardTypedefs():
     return "#include <stdint.h>\n" + "".join((
@@ -1649,7 +1637,6 @@ def getNonstandardTypedefs():
                 for i in range(17, 32)),
     ))
 
-
 def getGenericHeader(version):
     return """
 /* This file has been generated by RPC Generator {0} */
@@ -1658,7 +1645,6 @@ def getGenericHeader(version):
 {1}
 /* The optional original return value is returned through the first parameter */
 """.format(version, getNonstandardTypedefs())
-
 
 def getSizeFunction(functions, clientHeader,
                     parser_to_generic_path, parser_to_server_header_path):
@@ -1669,11 +1655,11 @@ def getSizeFunction(functions, clientHeader,
 #include <string.h>
 #include <stdint.h>
 
-uint8_t {prefix}reply_cancelled = 0;
+uint8_t {prefix}reply_cancelled{postfix} = 0;
 {hash}
 
 /* auto-generated implementation */
-void {prefix}get_hash_impl(unsigned char hash_inout[16], uint32_t hash_index_inout[1], unsigned char start_command_id_out[1], uint16_t version_out[1]){{
+void {prefix}get_hash_impl{postfix}(unsigned char hash_inout[16], uint32_t hash_index_inout[1], unsigned char start_command_id_out[1], uint16_t version_out[1]){{
 	//For future use: the client's hash is in hash_inout and can be processed.
 	//For now it is just a placeholder for keeping the protocol compatible once this feature is needed.
 	//But this should be done in the generator since this is generated code.
@@ -1681,15 +1667,15 @@ void {prefix}get_hash_impl(unsigned char hash_inout[16], uint32_t hash_index_ino
 	//Hash index is used in case the client holds multiple protocol descriptions. The client
 	//can use the index value to iterate.
 	
-	memcpy(hash_inout, {prefix}HASH, 16);
+	memcpy(hash_inout, {prefix}HASH{postfix}, 16);
 	*hash_index_inout = 0;
-	*start_command_id_out = {prefix}START_COMMAND_ID;
-	*version_out = {prefix}VERSION;
+	*start_command_id_out = {prefix}START_COMMAND_ID{postfix};
+	*version_out = {prefix}VERSION{postfix};
 }}
 
 /* auto-generated implementation */
-void {prefix}cancel_reply(){{
-	{prefix}reply_cancelled = 1;
+void {prefix}cancel_reply{postfix}(){{
+	{prefix}reply_cancelled{postfix} = 1;
 }}
 
 /* Receives a pointer to a (partly) received message and it's size.
@@ -1698,7 +1684,7 @@ void {prefix}cancel_reply(){{
    then more bytes are required to determine the size of the message. In this case
    size is the expected number of bytes required to determine the correct size.*/
    
-RPC_SIZE_RESULT {prefix}get_request_size(const void *buffer, size_t size_bytes){{
+RPC_SIZE_RESULT {prefix}get_request_size{postfix}(const void *buffer, size_t size_bytes){{
 	const unsigned char *current = (const unsigned char *)buffer;
 	RPC_SIZE_RESULT returnvalue;
 	returnvalue.result = RPC_COMMAND_INCOMPLETE;
@@ -1721,18 +1707,18 @@ RPC_SIZE_RESULT {prefix}get_request_size(const void *buffer, size_t size_bytes){
         hash=getHash(),
         cases="".join(f.getRequestSizeCase("current") for f in functions),
         prefix=prefix,
+        postfix=postfix,
         network_include=join(parser_to_generic_path, prefix + "network.h"),
         parser_include=join(parser_to_generic_path, prefix + "parser.h"),
         parser_to_server_header_path=parser_to_server_header_path,
     )
-
 
 def getRequestParser(functions):
     buffername = "current"
     return """
 /* This function parses RPC requests, calls the original function and sends an
    answer. */
-void {prefix}parse_request(const void *buffer, size_t size_bytes){{
+void {prefix}parse_request{postfix}(const void *buffer, size_t size_bytes){{
 	(void)size_bytes;
 	const unsigned char *{buffername} = (const unsigned char *)buffer;
 	switch (*current++){{ /* switch (request ID) */ {cases}
@@ -1741,94 +1727,90 @@ void {prefix}parse_request(const void *buffer, size_t size_bytes){{
         cases="".join(f.getRequestParseCase(buffername) for f in functions),
         buffername=buffername,
         prefix=prefix,
+        postfix=postfix,
     )
-
 
 def getAnswerParser(functions):
     result = """
 /* This function pushes the answers to the caller, doing all the necessary synchronization. */
-void {prefix}parse_answer(const void *buffer, size_t size_bytes){{
-	assert({prefix}initialized);
-	{prefix}buffer = (const unsigned char *)buffer;
-	assert({prefix}get_answer_length(buffer, size_bytes).result == RPC_SUCCESS);
-	assert({prefix}get_answer_length(buffer, size_bytes).size <= size_bytes);
-""".format(prefix=prefix)
+void {prefix}parse_answer{postfix}(const void *buffer, size_t size_bytes){{
+	assert({prefix}initialized{postfix});
+	{prefix}buffer{postfix} = (const unsigned char *)buffer;
+	assert({prefix}get_answer_length{postfix}(buffer, size_bytes).result == RPC_SUCCESS);
+	assert({prefix}get_answer_length{postfix}(buffer, size_bytes).size <= size_bytes);
+""".format(prefix=prefix, postfix=postfix)
     if(multiThreadArchicture):
         result += """
-	{prefix}mutex_unlock(RPC_mutex_answer);
-	{prefix}mutex_lock(RPC_mutex_in_caller);
-	{prefix}mutex_unlock(RPC_mutex_parsing_complete);
-	{prefix}mutex_lock(RPC_mutex_answer);
-	{prefix}mutex_lock(RPC_mutex_parsing_complete);
-	{prefix}mutex_unlock(RPC_mutex_in_caller);
+	{prefix}mutex_unlock{postfix}(RPC_mutex_answer);
+	{prefix}mutex_lock{postfix}(RPC_mutex_in_caller);
+	{prefix}mutex_unlock{postfix}(RPC_mutex_parsing_complete);
+	{prefix}mutex_lock{postfix}(RPC_mutex_answer);
+	{prefix}mutex_lock{postfix}(RPC_mutex_parsing_complete);
+	{prefix}mutex_unlock{postfix}(RPC_mutex_in_caller);
 }}
-        """.format(prefix=prefix)
+        """.format(prefix=prefix, postfix=postfix)
     else:
         result += """
-	{prefix}mutex_unlock(RPC_mutex_answer);
+	{prefix}mutex_unlock{postfix}(RPC_mutex_answer);
 }}
-        """.format(prefix=prefix)
+        """.format(prefix=prefix, postfix=postfix)
     return result
-
 
 def getRPC_Parser_init():
     if(multiThreadArchicture):
         result = """
     
-void {prefix}Parser_init(){{
-	assert(!{prefix}initialized);
-	if ({prefix}initialized)
+void {prefix}Parser_init{postfix}(){{
+	assert(!{prefix}initialized{postfix});
+	if ({prefix}initialized{postfix})
 		return;
-	{prefix}initialized = 1;
-	{prefix}mutex_lock(RPC_mutex_parsing_complete);
-	{prefix}mutex_lock(RPC_mutex_answer);
+	{prefix}initialized{postfix} = 1;
+	{prefix}mutex_lock{postfix}(RPC_mutex_parsing_complete);
+	{prefix}mutex_lock{postfix}(RPC_mutex_answer);
 }}
 """ 
     else:
         result = """
-void {prefix}Parser_init(){{
-	assert(!{prefix}initialized);
-	if ({prefix}initialized)
+void {prefix}Parser_init{postfix}(){{
+	assert(!{prefix}initialized{postfix});
+	if ({prefix}initialized{postfix})
 		return;
-	{prefix}initialized = 1;
-	{prefix}mutex_lock(RPC_mutex_answer);
+	{prefix}initialized{postfix} = 1;
+	{prefix}mutex_lock{postfix}(RPC_mutex_answer);
 }}
 """         
-    result = result.format(prefix=prefix)
+    result = result.format(prefix=prefix, postfix=postfix)
     return result;
-
 
 def getRPC_Parser_exit():
     if(multiThreadArchicture):
         result = """
-void {prefix}Parser_exit(){{
-	assert({prefix}initialized);
-	if (!{prefix}initialized)
+void {prefix}Parser_exit{postfix}(){{
+	assert({prefix}initialized{postfix});
+	if (!{prefix}initialized{postfix})
 		return;
-	{prefix}initialized = 0;
-	{prefix}mutex_unlock(RPC_mutex_parsing_complete);
-	{prefix}mutex_unlock(RPC_mutex_answer);
+	{prefix}initialized{postfix} = 0;
+	{prefix}mutex_unlock{postfix}(RPC_mutex_parsing_complete);
+	{prefix}mutex_unlock{postfix}(RPC_mutex_answer);
 }}
 """
     else:
         result = """
-void {prefix}Parser_exit(){{
-	assert({prefix}initialized);
-	if (!{prefix}initialized)
+void {prefix}Parser_exit{postfix}(){{
+	assert({prefix}initialized{postfix});
+	if (!{prefix}initialized{postfix})
 		return;
-	{prefix}initialized = 0;
-	{prefix}mutex_unlock(RPC_mutex_answer);
+	{prefix}initialized{postfix} = 0;
+	{prefix}mutex_unlock{postfix}(RPC_mutex_answer);
 }}
 """         
-    result = result.format(prefix=prefix)
+    result = result.format(prefix=prefix, postfix=postfix)
     return result;
-
-
 
 def getAnswerSizeChecker(functions):
     return """/* Get (expected) size of (partial) answer. */
-RPC_SIZE_RESULT {prefix}get_answer_length(const void *buffer, size_t size_bytes){{
-	assert({prefix}initialized);
+RPC_SIZE_RESULT {prefix}get_answer_length{postfix}(const void *buffer, size_t size_bytes){{
+	assert({prefix}initialized{postfix});
 	RPC_SIZE_RESULT returnvalue = {{RPC_SUCCESS, 0}};
 	const unsigned char *current = (const unsigned char *)buffer;
 	if (!size_bytes){{
@@ -1848,52 +1830,55 @@ RPC_SIZE_RESULT {prefix}get_answer_length(const void *buffer, size_t size_bytes)
 """.format(
         answercases="".join(f.getAnswerSizeCase("current") for f in functions),
         prefix=prefix,
+        postfix=postfix,
     )
 
+def getHashFunction(client_function_prefix, client_function_postfix):
+    return Function(
+        0,
+        getDatatype("void"),
+        "get_hash",
+        [
+            {
+                'parameter': 		ArrayDatatype(	"16",
+                                                    getDatatype("unsigned char"),
+                                                    "hash_inout",
+                                                    Out=True,
+                                                    In=True
+                                                ),
+                'parametername': 	"hash_inout"
+            },
+            {
+                'parameter': 		ArrayDatatype(	"1",
+                                                    getDatatype("uint32_t"),
+                                                    "hash_index_inout", 
+                                                    Out=True,
+                                                    In=True
+                                                ), 
+                'parametername':	"hash_index_inout"
+            },
+            {
+                'parameter': 		ArrayDatatype(	"1",
+                                                    getDatatype("unsigned char"),
+                                                    "start_command_id_out",
+                                                    Out=True
+                                                ),
+                'parametername': 	"start_command_id_out"
+            },
+            {
+                'parameter': 		ArrayDatatype(	"1",
+                                                    getDatatype("uint16_t"),
+                                                    "version_out", 
+                                                    Out=True
+                                                ), 
+                'parametername':	"version_out"
+            }
+        ],
+        client_function_prefix,
+        client_function_postfix
+    )
 
-def getHashFunction():
-    return Function(0, getDatatype("void"), prefix + "get_hash", 
-			[
-				{
-					'parameter': 		ArrayDatatype(	"16",
-														getDatatype("unsigned char"),
-														"hash_inout",
-														Out=True,
-														In=True
-													),
-					'parametername': 	"hash_inout"
-				},
-				{
-					'parameter': 		ArrayDatatype(	"1",
-														getDatatype("uint32_t"),
-														"hash_index_inout", 
-														Out=True,
-														In=True
-													), 
-					'parametername':	"hash_index_inout"
-				},
-				{
-					'parameter': 		ArrayDatatype(	"1",
-														getDatatype("unsigned char"),
-														"start_command_id_out",
-														Out=True
-													),
-					'parametername': 	"start_command_id_out"
-				},
-				{
-					'parameter': 		ArrayDatatype(	"1",
-														getDatatype("uint16_t"),
-														"version_out", 
-														Out=True
-													), 
-					'parametername':	"version_out"
-				}
-			], ""
-		)
-
-
-def recurseThroughIncludes(rootfile, st_includes, depth):
-
+def recurseThroughIncludes(rootfile, st_includes, depth, client_type_prefix, client_type_postfix):
     for i in st_includes.includes:
         #global currentFile
         inclduefilePath = getIncludeFilePath(i)
@@ -1903,21 +1888,21 @@ def recurseThroughIncludes(rootfile, st_includes, depth):
         #print("including file(depth:"+str(depth)+"):"+ inclduefilePath)
         try:
             iast = CppHeaderParser.CppHeader(inclduefilePath)
-            setTypes(iast)
+            setTypes(iast, client_type_prefix, client_type_postfix)
             if depth < 10:
-                recurseThroughIncludes(inclduefilePath,iast,depth+1)
+                recurseThroughIncludes(inclduefilePath,iast, depth + 1, client_type_prefix, client_type_postfix)
         except FileNotFoundError:
             print('Warning: #include file "{}" not found, skipping'.format(inclduefilePath))
 
 def generateCode(file, xml, parser_to_network_path,
-                 parser_to_server_header_path, client_function_prefix):
+                 parser_to_server_header_path, client_function_prefix, client_function_postfix, client_type_prefix, client_type_postfix):
     #ast = CppHeaderParser.CppHeader("""typedef enum EnumTest{Test} EnumTest;""",  argType='string')
     ast = CppHeaderParser.CppHeader(file)
     # return None
     # checkDefines(ast.defines)
     setPredefinedDataTypes()
     #print(ast.includes)
-    recurseThroughIncludes(file,ast,0)
+    recurseThroughIncludes(file, ast, 0, client_type_prefix, client_type_postfix)
     currentFile = file
     # evaluatePragmas(ast.pragmas)
     # print(ast.enums)
@@ -1928,7 +1913,7 @@ def generateCode(file, xml, parser_to_network_path,
     # return None
     # for a in ast.__dict__:
     #print(a + ": " + str(getattr(ast, a)))
-    setTypes(ast)
+    setTypes(ast, client_type_prefix, client_type_postfix)
     # TODO: structs
     # TODO: typedefs
     # for d in datatypes:
@@ -1937,12 +1922,12 @@ def generateCode(file, xml, parser_to_network_path,
     # for a in ast.__dict__:
     # print(a)
     # generateFunctionCode(ast.functions[0])
-    functionlist = [getHashFunction()]
+    functionlist = [getHashFunction(client_function_prefix, client_function_postfix)]
     for f in ast.functions:
         if not f["name"] in functionIgnoreList:
-            functionlist.append(getFunction(f, client_function_prefix))
+            functionlist.append(getFunction(f, client_function_prefix, client_function_postfix))
     rpcHeader = "\n".join(f.getDeclaration() for f in functionlist)
-    rpcImplementation = "\n".join(f.getDefinition(client_function_prefix) for f in functionlist)
+    rpcImplementation = "\n".join(f.getDefinition(client_function_prefix, client_function_postfix) for f in functionlist)
     documentation = ""
     for f in functionlist:
         if f.name in functionIgnoreList:
@@ -1969,12 +1954,12 @@ externC_intro = """#ifdef __cplusplus
 extern "C" {
 #endif /* __cplusplus */
 """
+
 externC_outro = """
 #ifdef __cplusplus
 }
 #endif /* __cplusplus */
 """
-
 
 def get_rpc_enum():
     return """typedef enum{{
@@ -1985,8 +1970,8 @@ def get_rpc_enum():
     }} RPC_RESULT;
     """.format(
         prefix=prefix,
+        postfix=postfix,
     )
-
 
 def getRPC_serviceHeader(
         headers, headername, typedeclarations, specific_header_to_types_path):
@@ -2019,11 +2004,11 @@ def getRPC_serviceHeader(
 {headers}
 """.format(
             prefix=prefix,
+            postfix=postfix,
             typedeclarations=typedeclarations,
             headers=headers,
             specific_header_to_types_path=specific_header_to_types_path,
         ),)
-
 
 def getNetworkHeader():
     return """
@@ -2033,47 +2018,47 @@ def getNetworkHeader():
    ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*/
 
 {doNotModifyHeader}
-#ifndef {prefix}NETWORK_H
-#define {prefix}NETWORK_H
+#ifndef {prefix}NETWORK_H{postfix}
+#define {prefix}NETWORK_H{postfix}
 
 #include "RPC_types.h"
 
 {externC_intro}
-void {prefix}message_start(size_t size);
+void {prefix}message_start{postfix}(size_t size);
 /*  This function is called when a new message starts. {{size}} is the number of
-    bytes the message will require. In the implementation you can allocate  a
+    bytes the message will require. In the implementation you can allocate a
     buffer or write a preamble. The implementation can be empty if you do not
     need to do that. */
 
-void {prefix}message_push_byte(unsigned char byte);
+void {prefix}message_push_byte{postfix}(unsigned char byte);
 /* Pushes a byte to be sent via network. You should put all the pushed bytes
-   into a buffer and send the buffer when {prefix}message_commit is called. If you run
+   into a buffer and send the buffer when {prefix}message_commit{postfix} is called. If you run
    out of buffer space you can send multiple partial messages as long as the
    other side puts them back together. */
 
-RPC_RESULT {prefix}message_commit(void);
+RPC_RESULT {prefix}message_commit{postfix}(void);
 /* This function is called when a complete message has been pushed using
-   {prefix}message_push_byte. Now is a good time to send the buffer over the network,
+   {prefix}message_push_byte{postfix}. Now is a good time to send the buffer over the network,
    even if the buffer is not full yet. You may also want to free the buffer that
-   you may have allocated in the {prefix}message_start function.
-   {prefix}message_commit should return RPC_SUCCESS if the buffer has been successfully
+   you may have allocated in the {prefix}message_start{postfix} function.
+   {prefix}message_commit{postfix} should return RPC_SUCCESS if the buffer has been successfully
    sent and RPC_FAILURE otherwise. */
 
 /* ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-   You need to define 4 mutexes to implement the {prefix}mutex_* functions below.
+   You need to define 4 mutexes to implement the {prefix}mutex_*{postfix} functions below.
    See RPC_types.h for a definition of RPC_mutex_id.
    ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*/
 
-void {prefix}mutex_init(void);
+void {prefix}mutex_init{postfix}(void);
 /* Initializes all rpc mutexes. */
 
-void {prefix}mutex_lock(RPC_mutex_id mutex_id);
+void {prefix}mutex_lock{postfix}(RPC_mutex_id mutex_id);
 /* Locks the mutex. If it is already locked it yields until it can lock the mutex. */
 
-void {prefix}mutex_unlock(RPC_mutex_id mutex_id);
+void {prefix}mutex_unlock{postfix}(RPC_mutex_id mutex_id);
 /* Unlocks the mutex. The mutex is locked when the function is called. */
 
-char {prefix}mutex_lock_timeout(RPC_mutex_id mutex_id);
+char {prefix}mutex_lock_timeout{postfix}(RPC_mutex_id mutex_id);
 /* Tries to lock a mutex. Returns 1 if the mutex was locked and 0 if a timeout
    occured. The timeout length should be the time you want to wait for an answer
    before giving up. If the time is infinite a lost answer will get the calling
@@ -2084,15 +2069,15 @@ char {prefix}mutex_lock_timeout(RPC_mutex_id mutex_id);
    The following functions's implementations are automatically generated.
    ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++*/
 
-void {prefix}Parser_init(void);
+void {prefix}Parser_init{postfix}(void);
 /* Initializes various states required for the RPC. Must be called before any
-   other {prefix}* function. Must be called by the parser thread. */
+   other {prefix}*{postfix} function. Must be called by the parser thread. */
 
-void {prefix}Parser_exit(void);
+void {prefix}Parser_exit{postfix}(void);
 /* Frees various states required for the RPC. Must be called after any
-   other {prefix}* function */
+   other {prefix}*{postfix} function */
 
-RPC_SIZE_RESULT {prefix}get_answer_length(const void *buffer, size_t size);
+RPC_SIZE_RESULT {prefix}get_answer_length{postfix}(const void *buffer, size_t size);
 /* Returns the (expected) length of the beginning of a (partial) message.
    If returnvalue.result equals RPC_SUCCESS then returnvalue.size equals the
    expected size in bytes.
@@ -2101,24 +2086,24 @@ RPC_SIZE_RESULT {prefix}get_answer_length(const void *buffer, size_t size);
    If returnvalue.result equals RPC_COMMAND_INCOMPLETE then returnvalue.size equals
    the minimum number of bytes required to figure out the length of the message. */
 
-void {prefix}parse_answer(const void *buffer, size_t size);
+void {prefix}parse_answer{postfix}(const void *buffer, size_t size);
 /* This function parses answer received from the network. {{buffer}} points to the
    buffer that contains the received data and {{size}} contains the number of bytes
    that have been received (NOT the size of the buffer!). This function will wake
-   up {prefix}*-functions below that are waiting for an answer.
-   Do not call this function with an incomplete message. Use {prefix}get_answer_length
+   up {prefix}*{postfix}-functions below that are waiting for an answer.
+   Do not call this function with an incomplete message. Use {prefix}get_answer_length{postfix}
    to make sure it is a complete message. */
 
 
 {externC_outro}
-#endif /* {prefix}NETWORK_H */
+#endif /* {prefix}NETWORK_H{postfix} */
 """.format(
         doNotModifyHeader=doNotModifyHeader,
         externC_intro=externC_intro,
         externC_outro=externC_outro,
         prefix=prefix,
+        postfix=postfix,
     )
-
 
 def generateDocumentation(documentation, filename, headerpath):
     import datetime
@@ -2127,7 +2112,7 @@ def generateDocumentation(documentation, filename, headerpath):
     <html>
         <head>
             <title>{filename}.h - RPC Documentation</title>
-            <link rel="stylesheet" href="{prefix}{filename}.css">
+            <link rel="stylesheet" href="{prefix}{filename}{postfix}.css">
         </head>
     <body>
         <div class="header">
@@ -2164,12 +2149,12 @@ def generateDocumentation(documentation, filename, headerpath):
         filename=filename,
         date=now.strftime("%Y-%m-%d %H:%M"),
         prefix=prefix,
+        postfix=postfix,
         hash=rawhash,
         cmdidstart=start_command_id,
         version=version_number,
         headerpath=headerpath,
     )
-
 
 def getCss():
     return """p.static {
@@ -2267,7 +2252,6 @@ div.content table.declarations{
 }
 """
 
-
 def getRpcTypesHeader():
     files = getFilePaths()
     return """{doNotModifyHeader}
@@ -2298,9 +2282,9 @@ typedef enum {{
         doNotModifyHeader=doNotModifyHeader,
         rpc_enum=get_rpc_enum(),
         prefix=prefix,
+        postfix=postfix,
         extrainclude=files["EXTRA_INCLUDE_INTO_CLIENT_TYPES_H"]
     )
-
 
 def getRequestParserHeader():
     return """{doNotModifyHeader}
@@ -2312,15 +2296,15 @@ def getRequestParserHeader():
    size that the message is supposed to have. If result equals RPC_COMMAND_INCOMPLETE
    then more bytes are required to determine the size of the message. In this case
    size is the expected number of bytes required to determine the correct size.*/
-RPC_SIZE_RESULT {prefix}get_request_size(const void *buffer, size_t size_bytes);
+RPC_SIZE_RESULT {prefix}get_request_size{postfix}(const void *buffer, size_t size_bytes);
 
 /* This function parses RPC requests, calls the original function and sends an
    answer. */
-void {prefix}parse_request(const void *buffer, size_t size_bytes);
+void {prefix}parse_request{postfix}(const void *buffer, size_t size_bytes);
 
-/* If the requested function calls {prefix}cancel_reply() the reply is suppressed
+/* If the requested function calls {prefix}cancel_reply{postfix}() the reply is suppressed
 and the client will probably timeout*/
-void {prefix}cancel_reply(void);
+void {prefix}cancel_reply{postfix}(void);
 
 {externC_outro}
 """.format(
@@ -2328,12 +2312,13 @@ void {prefix}cancel_reply(void);
         externC_intro=externC_intro,
         externC_outro=externC_outro,
         prefix=prefix,
+        postfix=postfix,
     )
 
 try:
     root = ET.Element("RPC")
     files = getFilePaths()
-    from os.path import join, split, relpath
+    from os.path import join, relpath
 
     root.set("prefix", prefix)
     root.set("projectname", projectname)
@@ -2345,7 +2330,7 @@ try:
         generateCode(
             files["ServerHeader"], root, relpath(
                 files["SERVER_GENINCDIR"], files["SERVER_SRCDIR"]), relpath(
-                files["ServerHeader"], files["SERVER_SRCDIR"]),files["CLIENT_FUNCTION_PREFIX"])
+                files["ServerHeader"], files["SERVER_SRCDIR"]), files["CLIENT_FUNCTION_PREFIX"], files["CLIENT_FUNCTION_POSTFIX"], files["CLIENT_TYPE_PREFIX"], files["CLIENT_TYPE_POSTFIX"])
 
     for function in functionPredefinedIDs:
         print(
@@ -2365,8 +2350,8 @@ try:
 #include "{rpc_client_header}"
 #include "{network_include}"
 
-static const unsigned char *{prefix}buffer;
-static char {prefix}initialized;
+static const unsigned char *{prefix}buffer{postfix};
+static char {prefix}initialized{postfix};
 
 {implementation}{externC_outro}
     '''.format(
@@ -2375,13 +2360,16 @@ static char {prefix}initialized;
             relpath(
                 files["CLIENT_SPCINCDIR"],
                 files["CLIENT_SRCDIR"]),
-            prefix +
+            prefix + 
+            files["SPCPREFIX"] +
             files["ServerHeaderName"] +
+            files["SPCPOSTFIX"] +
             '.h'),
         implementation=rpcImplementation,
         externC_outro=externC_outro,
         externC_intro=externC_intro,
         prefix=prefix,
+        postfix=postfix,
         network_include=join(
             relpath(
                 files["CLIENT_GENINCDIR"],
@@ -2394,8 +2382,8 @@ static char {prefix}initialized;
 
     dir_name_content = []
     dir_name_content.append(("CLIENT_SPCINCDIR",
-                             files["ServerHeaderName"] + ".h",
-                             getRPC_serviceHeader(rpcHeader, prefix + files["ServerHeaderName"] + '_H',
+                             files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".h",
+                             getRPC_serviceHeader(rpcHeader, files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + '_H',
                                                   getTypeDeclarations(),
                                                   join(relpath(files["CLIENT_GENINCDIR"],
                                                                files["CLIENT_SPCINCDIR"]),
@@ -2414,7 +2402,7 @@ static char {prefix}initialized;
     )
     dir_name_content.append(
         ("CLIENT_SRCDIR",
-         files["ServerHeaderName"] + ".c",
+         files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".c",
          clientcode))
     """
         ("documentation", generateDocumentation(documentation, files["ServerHeaderFileName"])),
@@ -2433,6 +2421,7 @@ static char {prefix}initialized;
                     filename),
                 files["CLIENT_CONFIG_PATH"]))
         with open(join(files[dir], filename), "w") as f:
+            print(join(files[dir], filename))
             f.write(content)
     if "CLIENT_DOCDIR" in files:
         print(
@@ -2440,26 +2429,22 @@ static char {prefix}initialized;
             relpath(
                 join(
                     files["CLIENT_DOCDIR"],
-                    prefix +
-                    files["ServerHeaderName"] +
-                    ".html"),
+                    files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".html"),
                 files["CLIENT_CONFIG_PATH"]))
         with open(join(files["CLIENT_DOCDIR"], prefix + files["ServerHeaderName"] + ".html"), "w") as f:
             f.write(
                 generateDocumentation(
                     documentation,
-                    files["ServerHeaderName"],
+                    files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"],
                     relpath(files["ServerHeader"], files["SERVER_CONFIG_PATH"])))
         print(
             "\t" +
             relpath(
                 join(
                     files["CLIENT_DOCDIR"],
-                    prefix +
-                    files["ServerHeaderName"] +
-                    ".css"),
+                    files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".css"),
                 files["CLIENT_CONFIG_PATH"]))
-        with open(join(files["CLIENT_DOCDIR"], prefix + files["ServerHeaderName"] + ".css"), "w") as f:
+        with open(join(files["CLIENT_DOCDIR"], files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".css"), "w") as f:
             f.write(getCss())
 
 
@@ -2470,16 +2455,12 @@ static char {prefix}initialized;
 			#	relpath(
 			#		join(
 			#			path,
-			#			prefix +
-			#			files["ServerHeaderName"] +
-			#			".xml"),
+            #           files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".xml"),
 			#		files["CLIENT_CONFIG_PATH"]))
 					
             xml_path = join(
 					path,
-					prefix +
-					files["ServerHeaderName"] +
-					".xml")
+					files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".xml")
 					
             print("client descriptive xml: "+xml_path)
             xml.write(
@@ -2533,6 +2514,7 @@ static char {prefix}initialized;
                     filename),
                 files["SERVER_CONFIG_PATH"]))
         with open(join(files[dir], filename), "w") as f:
+            print(join(files[dir], filename))
             f.write(content)
     if "SERVER_DOCDIR" in files:
         print(
@@ -2540,26 +2522,22 @@ static char {prefix}initialized;
             relpath(
                 join(
                     files["SERVER_DOCDIR"],
-                    prefix +
-                    files["ServerHeaderName"] +
-                    ".html"),
+                    files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".html"),
                 files["SERVER_CONFIG_PATH"]))
-        with open(join(files["SERVER_DOCDIR"], prefix + files["ServerHeaderName"] + ".html"), "w") as f:
+        with open(join(files["SERVER_DOCDIR"], files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".html"), "w") as f:
             f.write(
                 generateDocumentation(
                     documentation,
-                    files["ServerHeaderName"],
-                    relpath(files["ServerHeader"], files["SERVER_CONFIG_PATH"])))
+                    files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"],
+                    relpath(files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"], files["SERVER_CONFIG_PATH"])))
         print(
             "\t" +
             relpath(
                 join(
                     files["SERVER_DOCDIR"],
-                    prefix +
-                    files["ServerHeaderName"] +
-                    ".css"),
+                    files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".css"),
                 files["SERVER_CONFIG_PATH"]))
-        with open(join(files["SERVER_DOCDIR"], prefix + files["ServerHeaderName"] + ".css"), "w") as f:
+        with open(join(files["SERVER_DOCDIR"], files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".css"), "w") as f:
             f.write(getCss())
         for path in files["SERVER_XMLDIR"]:
 		
@@ -2568,15 +2546,11 @@ static char {prefix}initialized;
 			#	relpath(
 			#		join(
 			#			path,
-			#			prefix +
-			#			files["ServerHeaderName"] +
-			#			".xml"),
+			#			files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".xml"),
 			#		files["SERVER_CONFIG_PATH"]))
             xml_path = join(
 					path,
-					prefix +
-					files["ServerHeaderName"] +
-					".xml")
+					files["SPCPREFIX"] + files["ServerHeaderName"] + files["SPCPOSTFIX"] + ".xml")
             print("server descriptive xml: "+xml_path)
             xml.write(
 				xml_path,
@@ -2600,6 +2574,7 @@ static char {prefix}initialized;
 				encoding="UTF-8",
 				xml_declaration=True)
 except:
-    import traceback
-    traceback.print_exc(0)
-    exit(-1)
+    #import traceback
+    #traceback.print_exc(0)
+    #exit(-1)
+    raise
