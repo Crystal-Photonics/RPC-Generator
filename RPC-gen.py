@@ -88,11 +88,15 @@ def calculateHash(filenames):
             hash.update(f.read().encode("UTF-8"))
     rh = d = hash.hexdigest()
     result = ""
+    arr = ""
     while len(d) > 0:
         result += "\\x"
         result += d[0:2]
+        arr += "0x"
+        arr += d[0:2]
+        arr += ", "
         d = d[2:]
-    return result, rh
+    return result, rh, arr
 
 def getFilePaths():
     try:
@@ -202,8 +206,9 @@ def getFilePaths():
 
     global hashstring
     global rawhash
+    global hasharray
     from sys import argv
-    hashstring, rawhash = calculateHash(
+    hashstring, rawhash, hasharray = calculateHash(
         (__file__,
          clientconfigpath,
          serverconfigpath,
@@ -1426,7 +1431,13 @@ def getHash():
 #define {prefix}HASH{postfix} "{hashstring}"
 #define {prefix}HASH_SIZE{postfix} 16
 #define {prefix}START_COMMAND_ID{postfix} {start_command_id}
-#define {prefix}VERSION{postfix} {version}""".format(prefix=prefix, postfix=postfix, hashstring=hashstring, start_command_id=start_command_id, version=version_number)
+#define {prefix}VERSION{postfix} {version}""".format(
+    prefix=prefix,
+    postfix=postfix,
+    hashstring=hashstring,
+    start_command_id=start_command_id,
+    version=version_number,
+)
 
 def getStructParameter(parameter):
     basetype = getDatatype(
@@ -1658,8 +1669,10 @@ def getSizeFunction(functions, clientHeader,
 uint8_t {prefix}reply_cancelled{postfix} = 0;
 {hash}
 
+unsigned char {prefix}hash{postfix}[{prefix}HASH_SIZE{postfix}] = {{{hasharray}}};
+
 /* auto-generated implementation */
-void {prefix}get_hash_impl{postfix}(unsigned char hash_inout[16], uint32_t hash_index_inout[1], unsigned char start_command_id_out[1], uint16_t version_out[1]){{
+void get_hash_impl(unsigned char hash_inout[16], uint32_t hash_index_inout[1], unsigned char start_command_id_out[1], uint16_t version_out[1]){{
 	//For future use: the client's hash is in hash_inout and can be processed.
 	//For now it is just a placeholder for keeping the protocol compatible once this feature is needed.
 	//But this should be done in the generator since this is generated code.
@@ -1667,7 +1680,7 @@ void {prefix}get_hash_impl{postfix}(unsigned char hash_inout[16], uint32_t hash_
 	//Hash index is used in case the client holds multiple protocol descriptions. The client
 	//can use the index value to iterate.
 	
-	memcpy(hash_inout, {prefix}HASH{postfix}, 16);
+	memcpy(hash_inout, {prefix}hash{postfix}, 16);
 	*hash_index_inout = 0;
 	*start_command_id_out = {prefix}START_COMMAND_ID{postfix};
 	*version_out = {prefix}VERSION{postfix};
@@ -1711,6 +1724,7 @@ RPC_SIZE_RESULT {prefix}get_request_size{postfix}(const void *buffer, size_t siz
         network_include=join(parser_to_generic_path, prefix + "network.h"),
         parser_include=join(parser_to_generic_path, prefix + "parser.h"),
         parser_to_server_header_path=parser_to_server_header_path,
+        hasharray=hasharray,
     )
 
 def getRequestParser(functions):
@@ -2291,6 +2305,8 @@ def getRequestParserHeader():
 #include "RPC_types.h"
 
 {externC_intro}
+extern unsigned char {prefix}hash{postfix}[16];
+
 /* Receives a pointer to a (partly) received message and it's size.
    Returns a result and a size. If size equals RPC_SUCCESS then size is the
    size that the message is supposed to have. If result equals RPC_COMMAND_INCOMPLETE
@@ -2305,7 +2321,6 @@ void {prefix}parse_request{postfix}(const void *buffer, size_t size_bytes);
 /* If the requested function calls {prefix}cancel_reply{postfix}() the reply is suppressed
 and the client will probably timeout*/
 void {prefix}cancel_reply{postfix}(void);
-
 {externC_outro}
 """.format(
         doNotModifyHeader=doNotModifyHeader,
